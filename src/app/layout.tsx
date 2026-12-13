@@ -3,6 +3,7 @@ import "@fontsource-variable/figtree";
 import "./globals.css";
 import { BRAND } from "@/lib/brand";
 import { PwaRegister } from "@/components/PwaRegister";
+import { BASE } from "@/lib/base";
 
 export const metadata: Metadata = {
   title: { default: BRAND.name, template: `%s · ${BRAND.short}` },
@@ -11,10 +12,10 @@ export const metadata: Metadata = {
   appleWebApp: { capable: true, title: BRAND.short, statusBarStyle: "default" },
   icons: {
     icon: [
-      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { url: `${BASE}/icons/icon-192.png`, sizes: "192x192", type: "image/png" },
+      { url: `${BASE}/icons/icon-512.png`, sizes: "512x512", type: "image/png" },
     ],
-    apple: "/icons/apple-touch-icon.png",
+    apple: `${BASE}/icons/apple-touch-icon.png`,
   },
   formatDetection: { telephone: false },
 };

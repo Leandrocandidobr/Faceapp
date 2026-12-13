@@ -1,5 +1,6 @@
 import type { MetadataRoute } from "next";
 import { BRAND } from "@/lib/brand";
+import { BASE } from "@/lib/base";
 
 export const dynamic = "force-static";
 
@@ -8,8 +9,8 @@ export default function manifest(): MetadataRoute.Manifest {
     name: BRAND.name,
     short_name: BRAND.short,
     description: BRAND.tagline,
-    start_url: "/",
-    scope: "/",
+    start_url: `${BASE}/`,
+    scope: `${BASE}/`,
     display: "standalone",
     orientation: "portrait",
     background_color: "#f8f5f7",
@@ -17,13 +18,13 @@ export default function manifest(): MetadataRoute.Manifest {
     lang: "pt-BR",
     categories: ["medical", "business", "productivity"],
     icons: [
-      { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
-      { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
-      { src: "/icons/maskable-512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+      { src: `${BASE}/icons/icon-192.png`, sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: `${BASE}/icons/icon-512.png`, sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: `${BASE}/icons/maskable-512.png`, sizes: "512x512", type: "image/png", purpose: "maskable" },
     ],
     shortcuts: [
-      { name: "Nova análise", url: "/analise/", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
-      { name: "Agenda", url: "/agenda/", icons: [{ src: "/icons/icon-192.png", sizes: "192x192" }] },
+      { name: "Nova análise", url: `${BASE}/analise/`, icons: [{ src: `${BASE}/icons/icon-192.png`, sizes: "192x192" }] },
+      { name: "Agenda", url: `${BASE}/agenda/`, icons: [{ src: `${BASE}/icons/icon-192.png`, sizes: "192x192" }] },
     ],
   };
 }

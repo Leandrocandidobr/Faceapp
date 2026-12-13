@@ -1,6 +1,8 @@
 /* Service worker do FacePlan Pro: abre offline e guarda o motor facial em cache. */
 const VERSION = "fp-v1";
-const SHELL = ["/", "/login/", "/manifest.webmanifest", "/icons/icon-192.png"];
+// pasta onde o app está publicado (vazia na raiz, "/Faceapp" no GitHub Pages)
+const BASE = new URL(self.registration.scope).pathname.replace(/\/$/, "");
+const SHELL = [BASE + "/", BASE + "/login/", BASE + "/manifest.webmanifest", BASE + "/icons/icon-192.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -30,13 +32,13 @@ self.addEventListener("fetch", (e) => {
           caches.open(VERSION).then((c) => c.put(req, copy));
           return res;
         })
-        .catch(() => caches.match(req).then((r) => r || caches.match("/"))),
+        .catch(() => caches.match(req).then((r) => r || caches.match(BASE + "/"))),
     );
     return;
   }
 
   // arquivos estáticos e modelo facial: cache primeiro
-  if (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/mediapipe/") || url.pathname.startsWith("/icons/") || url.pathname.startsWith("/demo/")) {
+  if (["/_next/static/", "/mediapipe/", "/icons/", "/demo/"].some((p) => url.pathname.startsWith(BASE + p))) {
     e.respondWith(
       caches.match(req).then(
         (hit) =>

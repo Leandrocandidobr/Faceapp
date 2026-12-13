@@ -4,6 +4,7 @@ import type { NextConfig } from "next";
 // via IndexedDB). Funciona na Vercel, Netlify, GitHub Pages ou qualquer host estático.
 const nextConfig: NextConfig = {
   output: "export",
+  basePath: process.env.NEXT_PUBLIC_BASE_PATH || undefined,
   trailingSlash: true,
   images: { unoptimized: true },
   turbopack: {

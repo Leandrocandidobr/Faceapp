@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
+import { BASE } from "@/lib/base";
 
 export function PwaRegister() {
   useEffect(() => {
     if (process.env.NODE_ENV !== "production" || process.env.NEXT_PUBLIC_PREVIEW) return;
     const onLoad = () => {
       try {
-        navigator.serviceWorker?.register("/sw.js").catch(() => {});
+        navigator.serviceWorker?.register(`${BASE}/sw.js`, { scope: `${BASE}/` }).catch(() => {});
       } catch {}
     };
     if (document.readyState === "complete") onLoad();
