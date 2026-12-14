@@ -125,6 +125,18 @@ export default function Ficha() {
                       <p className="mt-0.5 text-sm text-suave">
                         {regs.length ? regs.map((r) => r.label).join(", ") : "Somente fotos e rosto 3D"}
                       </p>
+                      {a.points && a.points.length > 0 && (
+                        <div className="mt-2">
+                          <p className="text-xs font-semibold text-ambar">Pontos de atenção revisados</p>
+                          <ul className="mt-1 flex flex-wrap gap-1.5">
+                            {a.points.map((pt) => (
+                              <li key={pt.zone} className="rounded-full bg-ambar-100 px-2.5 py-0.5 text-xs font-medium text-tinta" title={pt.texto}>
+                                {pt.label}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                       {a.notes && <p className="mt-2 line-clamp-2 text-sm text-tinta/80">{a.notes}</p>}
                     </div>
                   </Link>

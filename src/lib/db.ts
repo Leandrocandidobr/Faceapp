@@ -29,6 +29,17 @@ export interface Appointment {
 
 export type PoseKey = "frente" | "esquerda" | "direita";
 export type RegionKey = "labios" | "malar" | "mandibula" | "queixo" | "nariz" | "olheiras";
+export type ZoneKey = "testa" | "olhos" | "macas" | "nariz" | "labios" | "mandibula";
+
+/** Ponto de atenção confirmado pelo profissional no mapa facial (marcação visual, não diagnóstico). */
+export interface AttentionPoint {
+  zone: ZoneKey;
+  label: string;
+  texto: string;
+  sugestao?: string;
+  origem: "sugerido" | "manual";
+  revisadoEm: string;
+}
 
 export interface Analysis {
   id: string;
@@ -41,6 +52,8 @@ export interface Analysis {
   snapshotBefore?: Blob;
   snapshotAfter?: Blob;
   notes?: string;
+  points?: AttentionPoint[]; // pontos de atenção revisados pelo profissional
+  pointsReviewed?: boolean;
 }
 
 export type ProposalStatus = "rascunho" | "enviada" | "aceita" | "paga" | "recusada";

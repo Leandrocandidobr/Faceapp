@@ -104,6 +104,11 @@ export default function EditarProposta() {
                 <p className="mt-0.5 text-sm text-suave">
                   {regs.length ? `Regiões conversadas: ${regs.map((r) => r.label.toLowerCase()).join(", ")}` : "Sem regiões simuladas"}
                 </p>
+                {analysis.points && analysis.points.length > 0 && (
+                  <p className="mt-0.5 text-sm text-suave">
+                    Pontos de atenção revisados: {analysis.points.map((pt) => pt.label.toLowerCase()).join(", ")}
+                  </p>
+                )}
               </div>
             </div>
           )}
