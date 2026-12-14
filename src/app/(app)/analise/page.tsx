@@ -18,22 +18,24 @@ import {
   X,
 } from "lucide-react";
 import { db, type Analysis, type PoseKey, type RegionKey } from "@/lib/db";
-import { detectFace, flatten, warmUpFaceMesh } from "@/lib/facemesh";
+import { assessFace, detectFace, flatten, measureLight, warmUpFaceMesh, type LM } from "@/lib/facemesh";
+import { analyzeFace, assessForMap, type AttentionFinding, type MapQuality } from "@/lib/faceMap";
 import { REGIONS } from "@/lib/faceModel";
 import { loadImage, normalizePhoto } from "@/lib/photo";
 import { uid } from "@/lib/format";
-import { FaceStage, type FaceStageHandle, type StageMode } from "@/components/FaceStage";
+import { FaceStage, type FaceStageHandle, type StageMode, type StageView } from "@/components/FaceStage";
 import { CaptureCamera } from "@/components/CaptureCamera";
+import { MapaFacial, pointsFromReview, type Review } from "@/components/MapaFacial";
 import { BlobImg, CompareSlider, useBlobUrl } from "@/components/BlobImg";
 import { Avatar, Button, LinkButton, Segmented, Sheet, Textarea } from "@/components/ui";
 
-type Step = "paciente" | "autorizacao" | "fotos" | "processando" | "estudio" | "salvo";
+type Step = "paciente" | "autorizacao" | "fotos" | "processando" | "mapa" | "estudio" | "salvo";
 const POSES: { key: PoseKey; label: string; opcional?: boolean }[] = [
   { key: "frente", label: "Frente" },
   { key: "esquerda", label: "Perfil esquerdo", opcional: true },
   { key: "direita", label: "Perfil direito", opcional: true },
 ];
-const ETAPAS: Step[] = ["paciente", "autorizacao", "fotos", "estudio"];
+const ETAPAS: Step[] = ["paciente", "autorizacao", "fotos", "mapa", "estudio"];
 
 export default function Analise() {
   const sp = useSearchParams();
@@ -49,6 +51,9 @@ export default function Analise() {
   const [existing, setExisting] = useState<Analysis | null>(null);
   const [saved, setSaved] = useState<Analysis | null>(null);
   const [erro, setErro] = useState("");
+  const [quality, setQuality] = useState<MapQuality | null>(null);
+  const [findings, setFindings] = useState<AttentionFinding[] | null>(null);
+  const [review, setReview] = useState<Review>({});
   const patient = useLiveQuery(() => (patientId ? db.patients.get(patientId) : undefined), [patientId]);
 
   // carrega o motor facial cedo, enquanto a pessoa preenche as etapas
@@ -69,6 +74,9 @@ export default function Analise() {
       setPatientId(a.patientId);
       setPhotos(a.photos);
       setSim(a.sim ?? {});
+      const r: Review = {};
+      a.points?.forEach((p) => (r[p.zone] = "confirmado"));
+      setReview(r);
       if (a.landmarks && a.imageAspect) {
         setLm(a.landmarks);
         setAspect(a.imageAspect);
@@ -76,6 +84,11 @@ export default function Analise() {
       } else setStep("processando");
     });
   }, [verId]);
+
+  // cada etapa começa no topo da tela
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [step]);
 
   // pula autorização se já registrada
   useEffect(() => {
@@ -103,7 +116,10 @@ export default function Analise() {
         }
         setAspect(img.naturalWidth / img.naturalHeight);
         setLm(flatten(r));
-        setStep("estudio");
+        setQuality(null);
+        setFindings(null);
+        setReview({});
+        setStep("mapa");
       } catch {
         if (!alive) return;
         setErro("O motor facial não carregou neste navegador. Atualize a página e tente de novo.");
@@ -114,6 +130,39 @@ export default function Analise() {
       alive = false;
     };
   }, [step, photos.frente, verId, existing]);
+
+  // pontos de atenção: calculados no aparelho a partir dos pontos e dos pixels da foto
+  useEffect(() => {
+    if (step !== "mapa" || !lm || !photos.frente || quality) return;
+    let alive = true;
+    (async () => {
+      const img = await loadImage(photos.frente!);
+      const k = Math.min(1, 900 / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * k)),
+        h = Math.max(1, Math.round(img.naturalHeight * k));
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d", { willReadFrequently: true })!;
+      ctx.drawImage(img, 0, 0, w, h);
+      URL.revokeObjectURL(img.dataset.url!);
+      const light = measureLight(c);
+      const pts: LM[] = [];
+      for (let i = 0; i < 468; i++) pts.push({ x: lm[i * 3]!, y: lm[i * 3 + 1]!, z: lm[i * 3 + 2]! });
+      const chk = assessFace(pts, light);
+      // tamanho do rosto avaliado na escala original da foto
+      const q = assessForMap(lm, img.naturalWidth, img.naturalHeight, light, chk.lightOk);
+      const f = q.ok ? analyzeFace(lm, ctx.getImageData(0, 0, w, h), q).findings : null;
+      if (!alive) return;
+      setFindings(f);
+      setQuality(q);
+    })().catch(() => {
+      if (alive) setQuality({ ok: false, symmetryOk: false, yawDeg: 0, rollDeg: 0, pitch: 0, reason: "Não foi possível ler os pixels da foto." });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [step, lm, photos.frente, quality]);
 
   const sair = () => router.push(patientId ? `/pacientes/ficha/?id=${patientId}` : "/");
 
@@ -131,6 +180,8 @@ export default function Analise() {
           setLm(null);
           setStep("fotos");
         }}
+        onOpenMap={() => setStep("mapa")}
+        pontos={pointsFromReview(findings, review, existing?.points).length}
         onSave={async (snap, notes) => {
           const now = new Date().toISOString();
           const rec: Analysis = {
@@ -144,6 +195,8 @@ export default function Analise() {
             snapshotBefore: snap.antes ?? undefined,
             snapshotAfter: snap.depois ?? undefined,
             notes: notes || existing?.notes,
+            points: pointsFromReview(findings, review, existing?.points),
+            pointsReviewed: !!findings || !!existing?.pointsReviewed,
           };
           await db.analyses.put(rec);
           setSaved(rec);
@@ -155,7 +208,7 @@ export default function Analise() {
   }
 
   return (
-    <div className="mx-auto min-h-dvh max-w-3xl px-5 pb-16 pt-safe">
+    <div className={`mx-auto min-h-dvh px-5 pt-safe ${step === "mapa" ? "max-w-6xl pb-0" : "max-w-3xl pb-16"}`}>
       <header className="flex items-center gap-3 py-4">
         <button onClick={sair} className="-ml-2 grid h-10 w-10 place-items-center rounded-full text-ameixa hover:bg-nevoa" aria-label="Sair da análise">
           <X size={22} />
@@ -258,6 +311,24 @@ export default function Analise() {
       )}
 
       {step === "processando" && <Processando foto={photos.frente} />}
+
+      {step === "mapa" && lm && photos.frente && (
+        <MapaFacial
+          photo={photos.frente}
+          landmarks={lm}
+          aspect={aspect}
+          quality={quality}
+          findings={findings}
+          review={review}
+          setReview={setReview}
+          onNext={() => setStep("estudio")}
+          onRetake={() => {
+            setLm(null);
+            setErro("");
+            setStep("fotos");
+          }}
+        />
+      )}
 
       {step === "salvo" && saved && patient && <Salvo a={saved} nome={patient.name} />}
 
@@ -456,6 +527,8 @@ function Estudio({
   setSim,
   onClose,
   onRetake,
+  onOpenMap,
+  pontos,
   onSave,
   initialNotes,
 }: {
@@ -467,13 +540,16 @@ function Estudio({
   setSim: (f: (s: Partial<Record<RegionKey, number>>) => Partial<Record<RegionKey, number>>) => void;
   onClose: () => void;
   onRetake: () => void;
+  onOpenMap: () => void;
+  pontos: number;
   onSave: (snap: { antes: Blob | null; depois: Blob | null }, notes: string) => Promise<void>;
   initialNotes: string;
 }) {
   const stage = useRef<FaceStageHandle>(null);
   const [mode, setMode] = useState<StageMode>("foto");
-  const [compare, setCompare] = useState(false);
+  const [view, setView] = useState<StageView>("dividir");
   const [blink, setBlink] = useState(false);
+  const [cabeca, setCabeca] = useState(true);
   const [salvar, setSalvar] = useState(false);
   const [notes, setNotes] = useState(initialNotes);
   const [salvando, setSalvando] = useState(false);
@@ -489,36 +565,61 @@ function Estudio({
           photo={photos.frente!}
           sim={sim}
           mode={mode}
-          compare={compare}
+          view={view}
           blink={blink}
+          head={cabeca}
           className="absolute inset-0"
         />
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center gap-3 bg-gradient-to-b from-ameixa-900/70 to-transparent px-4 pb-8 pt-[max(env(safe-area-inset-top),14px)] text-white">
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-3 bg-gradient-to-b from-ameixa-900/70 to-transparent px-4 pb-8 pt-[max(env(safe-area-inset-top),14px)] text-white">
           <button onClick={onClose} className="pointer-events-auto grid h-10 w-10 place-items-center rounded-full bg-white/10 backdrop-blur" aria-label="Fechar">
             <ChevronLeft size={22} />
           </button>
           <div className="min-w-0 flex-1">
             <p className="truncate font-semibold">{patientName}</p>
-            <p className="text-xs text-white/60">Rosto 3D aproximado</p>
+            <p className="truncate text-xs text-white/70">{cabeca ? "Cabeça aproximada a partir de uma foto" : "Rosto 3D aproximado"}</p>
           </div>
           <Button variant="rose" size="sm" className="pointer-events-auto" onClick={() => setSalvar(true)}>
             Salvar
           </Button>
         </div>
-        <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-3 p-4">
-          <Segmented<StageMode>
-            dark
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "foto", label: "Foto" },
-              { value: "malha", label: "Malha" },
-              { value: "pontos", label: "Pontos" },
-            ]}
-          />
+        <div className="pointer-events-none absolute inset-x-0 top-[max(calc(env(safe-area-inset-top)+62px),70px)] z-20 flex justify-center px-4">
+          <div className="pointer-events-auto">
+            <Segmented<StageView>
+              dark
+              compact
+              label="Comparação"
+              value={blink ? "simulacao" : view}
+              onChange={(v) => {
+                setView(v);
+                setBlink(false);
+              }}
+              options={[
+                { value: "antes", label: "Antes" },
+                { value: "simulacao", label: "Simulação" },
+                { value: "dividir", label: "Dividir" },
+              ]}
+            />
+          </div>
+        </div>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex items-end justify-between gap-2 p-3 sm:p-4">
+          <div className="pointer-events-auto min-w-0">
+            <Segmented<StageMode>
+              dark
+              compact
+              label="Visualização"
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "foto", label: "Foto" },
+                { value: "malha", label: "Malha" },
+                { value: "pontos", label: "Pontos" },
+                { value: "visao3d", label: "Visão 3D" },
+              ]}
+            />
+          </div>
           <button
             onClick={() => stage.current?.resetView()}
-            className="grid h-11 w-11 place-items-center rounded-full bg-white/10 text-white backdrop-blur hover:bg-white/20"
+            className="pointer-events-auto grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-white backdrop-blur hover:bg-white/20"
             aria-label="Voltar para a vista de frente"
             title="Vista de frente"
           >
@@ -538,26 +639,41 @@ function Estudio({
         </div>
         <p className="mt-1 text-sm text-suave">Arraste para girar o rosto. Ajuste as regiões conversadas com o paciente.</p>
 
-        <div className="mt-4 flex gap-2">
-          <Toggle
-            on={compare}
-            onClick={() => {
-              setCompare((v) => !v);
-              setBlink(false);
-            }}
-          >
-            Comparar lado a lado
-          </Toggle>
+        <div className="mt-4 flex flex-wrap gap-2">
           <Toggle
             on={blink}
             onClick={() => {
               setBlink((v) => !v);
-              setCompare(false);
+              if (view === "dividir") setView("simulacao");
             }}
           >
             Piscar antes/depois
           </Toggle>
+          <Toggle on={cabeca} onClick={() => setCabeca((v) => !v)}>
+            Cabeça aproximada
+          </Toggle>
         </div>
+        {cabeca && (
+          <p className="mt-2 text-xs leading-relaxed text-suave">
+            Crânio, laterais e pescoço são uma forma genérica estimada a partir de uma foto de frente. Gire até o perfil para ver.
+          </p>
+        )}
+
+        <button
+          onClick={onOpenMap}
+          className="mt-4 flex w-full items-center gap-3 rounded-[18px] bg-white p-3.5 text-left ring-1 ring-linha hover:ring-malva-300"
+        >
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-salvia-100 text-salvia">
+            <ScanFace size={20} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-semibold text-tinta">Ver mapa facial</span>
+            <span className="block text-sm text-suave">
+              {pontos ? `${pontos} ${pontos === 1 ? "ponto confirmado" : "pontos confirmados"}` : "Pontos de atenção por região"}
+            </span>
+          </span>
+          <ChevronLeft size={18} className="rotate-180 text-malva" />
+        </button>
 
         <ul className="mt-5 space-y-4">
           {REGIONS.map((r) => {
@@ -630,7 +746,6 @@ function Estudio({
           disabled={salvando}
           onClick={async () => {
             setSalvando(true);
-            setCompare(false);
             setBlink(false);
             await new Promise((r) => setTimeout(r, 60));
             const antes = (await stage.current?.snapshot("antes")) ?? null;

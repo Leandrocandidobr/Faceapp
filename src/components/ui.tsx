@@ -134,16 +134,21 @@ export function Segmented<T extends string>({
   onChange,
   options,
   dark,
+  compact,
+  label,
 }: {
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
   dark?: boolean;
+  compact?: boolean;
+  label?: string;
 }) {
   return (
     <div
       role="radiogroup"
-      className={`inline-flex rounded-full p-1 ${dark ? "bg-white/10 backdrop-blur" : "bg-nevoa"}`}
+      aria-label={label}
+      className={`inline-flex rounded-full p-1 ${dark ? "bg-black/25 backdrop-blur" : "bg-nevoa"}`}
     >
       {options.map((o) => {
         const on = o.value === value;
@@ -153,7 +158,7 @@ export function Segmented<T extends string>({
             role="radio"
             aria-checked={on}
             onClick={() => onChange(o.value)}
-            className={`h-9 rounded-full px-4 text-sm font-semibold transition-colors ${
+            className={`h-9 whitespace-nowrap rounded-full text-sm font-semibold transition-colors ${compact ? "px-3 sm:px-4" : "px-4"} ${
               on
                 ? dark
                   ? "bg-rose text-ameixa"

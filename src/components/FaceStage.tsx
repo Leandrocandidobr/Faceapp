@@ -4,9 +4,12 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "re
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { applySimulation, buildFaceModel, canonicalEdges, N, type FaceModel } from "@/lib/faceModel";
+import { buildHead, buildNeck, headParams, headTopology, type HeadParams } from "@/lib/headModel";
+import { skinTone } from "@/lib/faceMap";
 import type { RegionKey } from "@/lib/db";
 
-export type StageMode = "foto" | "malha" | "pontos";
+export type StageMode = "foto" | "malha" | "pontos" | "visao3d";
+export type StageView = "antes" | "simulacao" | "dividir";
 
 export interface FaceStageHandle {
   snapshot(which: "antes" | "depois"): Promise<Blob | null>;
@@ -19,14 +22,18 @@ interface Props {
   photo: Blob | string;
   sim: Partial<Record<RegionKey, number>>;
   mode: StageMode;
-  compare: boolean;
+  view: StageView;
   blink?: boolean;
+  head?: boolean;
   className?: string;
   onReady?: () => void;
 }
 
 const ROSE = new THREE.Color("#ebc7ce");
+const MINT = new THREE.Color("#a9dcc4");
 const EDGES = canonicalEdges();
+const TARGET = new THREE.Vector3(0, 0.08, -0.7);
+const TOPO = headTopology();
 
 interface Layer {
   geo: THREE.BufferGeometry;
@@ -35,10 +42,45 @@ interface Layer {
   dots: THREE.Points;
   mat: THREE.MeshStandardMaterial;
   wireMat: THREE.LineBasicMaterial;
+  headGeo: THREE.BufferGeometry;
+  head: THREE.Mesh;
+  headWire: THREE.LineSegments;
+  neck: THREE.Mesh;
+  neckWire: THREE.LineSegments;
+}
+
+interface Shared {
+  skin: THREE.Color;
+  skinMat: THREE.MeshStandardMaterial;
+  darkMat: THREE.MeshStandardMaterial;
+  headWireMat: THREE.LineBasicMaterial;
+}
+
+const DIM: Record<StageMode, number> = { foto: 1, malha: 0.42, pontos: 0.28, visao3d: 1 };
+
+function styleLayer(l: Layer, sh: Shared, mode: StageMode, visible: boolean, showHead: boolean) {
+  const v3d = mode === "visao3d";
+  l.mesh.visible = visible;
+  l.mesh.material = v3d ? sh.darkMat : l.mat;
+  l.mat.color.setScalar(DIM[mode]);
+  l.wire.visible = visible && mode !== "foto";
+  l.wireMat.color.copy(v3d ? MINT : ROSE);
+  l.wireMat.opacity = mode === "malha" ? 0.7 : v3d ? 0.85 : 0.35;
+  l.dots.visible = visible && mode === "pontos";
+  const h = visible && showHead;
+  l.head.visible = h;
+  l.neck.visible = h;
+  l.head.material = v3d ? sh.darkMat : sh.skinMat;
+  l.neck.material = v3d ? sh.darkMat : sh.skinMat;
+  sh.skinMat.color.copy(sh.skin).multiplyScalar(DIM[mode]);
+  l.headWire.visible = h && mode !== "foto";
+  l.neckWire.visible = h && mode !== "foto";
+  sh.headWireMat.color.copy(v3d ? MINT : ROSE);
+  sh.headWireMat.opacity = v3d ? 0.5 : mode === "malha" ? 0.3 : 0.18;
 }
 
 export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
-  { landmarks, aspect, photo, sim, mode, compare, blink, className, onReady },
+  { landmarks, aspect, photo, sim, mode, view, blink, head = true, className, onReady },
   ref,
 ) {
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -52,14 +94,17 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     camera?: THREE.PerspectiveCamera;
     controls?: OrbitControls;
     model?: FaceModel;
+    hp?: HeadParams;
     base?: Layer;
     simL?: Layer;
+    shared?: Shared;
     raf: number;
     animating: boolean;
     dist: number;
     split: number;
-    compare: boolean;
+    view: StageView;
     showBase: boolean;
+    showHead: boolean;
     mode: StageMode;
     invalidate: () => void;
   }>({
@@ -67,8 +112,9 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     animating: false,
     dist: 5,
     split: 0.5,
-    compare,
+    view,
     showBase: false,
+    showHead: head,
     mode,
     invalidate: () => {},
   });
@@ -80,18 +126,21 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     const s = st.current;
     let disposed = false;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: false });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(28, 1, 0.1, 100);
     const controls = new OrbitControls(camera, canvas);
+    // gira em torno de um ponto entre o rosto e o centro da cabeça: o perfil fica enquadrado
+    controls.target.copy(TARGET);
     controls.enablePan = false;
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
     controls.rotateSpeed = 0.7;
-    controls.minAzimuthAngle = -1.05;
-    controls.maxAzimuthAngle = 1.05;
+    // com a cabeça aproximada dá para girar até o perfil (~95°)
+    controls.minAzimuthAngle = -1.65;
+    controls.maxAzimuthAngle = 1.65;
     controls.minPolarAngle = Math.PI / 2 - 0.5;
     controls.maxPolarAngle = Math.PI / 2 + 0.4;
 
@@ -109,8 +158,19 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     scene.add(rim);
 
     const model = buildFaceModel(landmarks, aspect);
+    const hp = headParams(model.base);
     const index = new THREE.BufferAttribute(model.index, 1);
     const edgeIndex = new THREE.BufferAttribute(EDGES, 1);
+
+    const shared: Shared = {
+      skin: new THREE.Color("#c9a08c"),
+      skinMat: new THREE.MeshStandardMaterial({ color: "#c9a08c", roughness: 0.95, metalness: 0, side: THREE.DoubleSide }),
+      darkMat: new THREE.MeshStandardMaterial({ color: "#2a1630", roughness: 1, metalness: 0, side: THREE.DoubleSide }),
+      headWireMat: new THREE.LineBasicMaterial({ color: ROSE, transparent: true, opacity: 0.3, depthWrite: false }),
+    };
+
+    const neckPos = new Float32Array(TOPO.neckCount * 3);
+    buildNeck(hp, neckPos);
 
     const makeLayer = (dynamic: boolean): Layer => {
       const geo = new THREE.BufferGeometry();
@@ -142,10 +202,36 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
         pgeo,
         new THREE.PointsMaterial({ color: ROSE, size: 0.028, sizeAttenuation: true, transparent: true, opacity: 0.95 }),
       );
+
+      // cabeça aproximada (cor sólida), costurada no contorno do rosto
+      const headGeo = new THREE.BufferGeometry();
+      const hpos = new THREE.BufferAttribute(new Float32Array(TOPO.headCount * 3), 3);
+      if (dynamic) hpos.setUsage(THREE.DynamicDrawUsage);
+      buildHead(model.base, hp, hpos.array as Float32Array);
+      headGeo.setAttribute("position", hpos);
+      headGeo.setIndex(new THREE.BufferAttribute(TOPO.headIndex, 1));
+      headGeo.computeVertexNormals();
+      const headM = new THREE.Mesh(headGeo, shared.skinMat);
+      const hwGeo = new THREE.BufferGeometry();
+      hwGeo.setAttribute("position", hpos);
+      hwGeo.setIndex(new THREE.BufferAttribute(TOPO.headEdges, 1));
+      const headWire = new THREE.LineSegments(hwGeo, shared.headWireMat);
+
+      const neckGeo = new THREE.BufferGeometry();
+      const npos = new THREE.BufferAttribute(neckPos, 3);
+      neckGeo.setAttribute("position", npos);
+      neckGeo.setIndex(new THREE.BufferAttribute(TOPO.neckIndex, 1));
+      neckGeo.computeVertexNormals();
+      const neck = new THREE.Mesh(neckGeo, shared.skinMat);
+      const nwGeo = new THREE.BufferGeometry();
+      nwGeo.setAttribute("position", npos);
+      nwGeo.setIndex(new THREE.BufferAttribute(TOPO.neckEdges, 1));
+      const neckWire = new THREE.LineSegments(nwGeo, shared.headWireMat);
+
       const group = new THREE.Group();
-      group.add(mesh, wire, dots);
+      group.add(neck, headM, mesh, neckWire, headWire, wire, dots);
       scene.add(group);
-      return { geo, mesh, wire, dots, mat, wireMat };
+      return { geo, mesh, wire, dots, mat, wireMat, headGeo, head: headM, headWire, neck, neckWire };
     };
 
     s.renderer = renderer;
@@ -153,10 +239,12 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     s.camera = camera;
     s.controls = controls;
     s.model = model;
+    s.hp = hp;
+    s.shared = shared;
     s.base = makeLayer(false);
     s.simL = makeLayer(true);
 
-    // textura com a foto
+    // textura com a foto + tom de pele médio para a cabeça
     const url = typeof photo === "string" ? photo : URL.createObjectURL(photo);
     const img = new Image();
     img.onload = () => {
@@ -169,37 +257,46 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
         l.mat.map = tex;
         l.mat.needsUpdate = true;
       }
+      try {
+        const k = Math.min(1, 320 / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.naturalWidth * k));
+        c.height = Math.max(1, Math.round(img.naturalHeight * k));
+        const ctx = c.getContext("2d", { willReadFrequently: true })!;
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const [r, g, b] = skinTone(landmarks, ctx.getImageData(0, 0, c.width, c.height));
+        if (r + g + b > 30) shared.skin.setRGB((r / 255) * 0.94, (g / 255) * 0.94, (b / 255) * 0.94, THREE.SRGBColorSpace);
+      } catch {
+        /* mantém o tom neutro */
+      }
       setLoaded(true);
       onReady?.();
       s.invalidate();
     };
     img.src = url;
 
-    const setVisible = (layer: Layer, v: boolean) => {
-      layer.mesh.visible = v;
-      layer.wire.visible = v && s.mode !== "foto";
-      layer.dots.visible = v && s.mode === "pontos";
-    };
-
     const render = () => {
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       if (!w || !h) return;
-      if (s.compare) {
+      const sh = s.shared!;
+      if (s.view === "dividir") {
+        // esquerda: foto original | direita: malha da simulação
         renderer.setScissorTest(true);
         const cut = Math.round(w * s.split);
-        setVisible(s.base!, true);
-        setVisible(s.simL!, false);
+        styleLayer(s.simL!, sh, "foto", false, false);
+        styleLayer(s.base!, sh, "foto", true, s.showHead);
         renderer.setScissor(0, 0, cut, h);
         renderer.render(scene, camera);
-        setVisible(s.base!, false);
-        setVisible(s.simL!, true);
+        styleLayer(s.base!, sh, "foto", false, false);
+        styleLayer(s.simL!, sh, s.mode === "foto" ? "malha" : s.mode, true, s.showHead);
         renderer.setScissor(cut, 0, w - cut, h);
         renderer.render(scene, camera);
         renderer.setScissorTest(false);
       } else {
-        setVisible(s.base!, s.showBase);
-        setVisible(s.simL!, !s.showBase);
+        const antes = s.showBase || s.view === "antes";
+        styleLayer(s.base!, sh, s.mode, antes, s.showHead);
+        styleLayer(s.simL!, sh, s.mode, !antes, s.showHead);
         renderer.render(scene, camera);
       }
     };
@@ -223,16 +320,17 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
       const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-      const dist = Math.max(1.3 / t, 1.0 / (t * camera.aspect));
-      const dir = camera.position.lengthSq() ? camera.position.clone().normalize() : new THREE.Vector3(0, 0, 1);
-      camera.position.copy(dir.multiplyScalar(dist));
+      const dist = Math.max(1.55 / t, 1.2 / (t * camera.aspect));
+      const off = camera.position.clone().sub(controls.target);
+      const dir = off.lengthSq() ? off.normalize() : new THREE.Vector3(0, 0, 1);
+      camera.position.copy(controls.target).add(dir.multiplyScalar(dist));
       s.dist = dist;
       controls.minDistance = dist * 0.55;
-      controls.maxDistance = dist * 1.35;
+      controls.maxDistance = dist * 1.6;
       camera.updateProjectionMatrix();
       s.invalidate();
     };
-    camera.position.set(0, 0, 5);
+    camera.position.set(TARGET.x, TARGET.y, TARGET.z + 5);
     const ro = new ResizeObserver(fit);
     ro.observe(wrap);
     fit();
@@ -244,13 +342,16 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       s.raf = 0;
       s.animating = false;
       controls.dispose();
+      const mats = new Set<THREE.Material>([shared.skinMat, shared.darkMat, shared.headWireMat]);
       scene.traverse((o) => {
         const m = o as THREE.Mesh;
         m.geometry?.dispose?.();
         const mat = m.material as THREE.Material | THREE.Material[] | undefined;
-        if (Array.isArray(mat)) mat.forEach((x) => x.dispose());
-        else mat?.dispose?.();
+        if (Array.isArray(mat)) mat.forEach((x) => mats.add(x));
+        else if (mat) mats.add(mat);
       });
+      for (const l of [s.base, s.simL]) if (l) mats.add(l.mat);
+      mats.forEach((m) => m.dispose());
       s.base?.mat.map?.dispose();
       renderer.dispose();
       if (typeof photo !== "string") URL.revokeObjectURL(url);
@@ -261,7 +362,7 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
   // ---------- simulação ----------
   useEffect(() => {
     const s = st.current;
-    if (!s.model || !s.simL) return;
+    if (!s.model || !s.simL || !s.hp) return;
     const pos = s.simL.geo.getAttribute("position") as THREE.BufferAttribute;
     const col = s.simL.geo.getAttribute("color") as THREE.BufferAttribute;
     applySimulation(s.model, sim, pos.array as Float32Array, col.array as Float32Array);
@@ -269,33 +370,28 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     col.needsUpdate = true;
     s.simL.geo.computeVertexNormals();
     s.simL.geo.computeBoundingSphere();
+    // a cabeça acompanha o contorno simulado (mandíbula, queixo)
+    const hpos = s.simL.headGeo.getAttribute("position") as THREE.BufferAttribute;
+    buildHead(pos.array as Float32Array, s.hp, hpos.array as Float32Array);
+    hpos.needsUpdate = true;
+    s.simL.headGeo.computeVertexNormals();
+    s.simL.headGeo.computeBoundingSphere();
     s.invalidate();
   }, [sim, landmarks, aspect, photo]);
 
-  // ---------- modo de visualização ----------
   useEffect(() => {
     const s = st.current;
     s.mode = mode;
-    for (const l of [s.base, s.simL]) {
-      if (!l) continue;
-      const dim = mode === "foto" ? 1 : mode === "malha" ? 0.42 : 0.28;
-      l.mat.color.setScalar(dim);
-      l.wireMat.opacity = mode === "malha" ? 0.7 : 0.35;
-    }
-    s.invalidate();
-  }, [mode, landmarks, aspect, photo]);
-
-  useEffect(() => {
-    const s = st.current;
-    s.compare = compare;
+    s.view = view;
     s.split = split;
+    s.showHead = head;
     s.invalidate();
-  }, [compare, split]);
+  }, [mode, view, split, head, landmarks, aspect, photo]);
 
   // modo "piscar": alterna antes/simulação
   useEffect(() => {
     const s = st.current;
-    if (!blink || compare) {
+    if (!blink || view === "dividir") {
       s.showBase = false;
       s.invalidate();
       return;
@@ -309,7 +405,7 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       s.showBase = false;
       s.invalidate();
     };
-  }, [blink, compare]);
+  }, [blink, view]);
 
   useImperativeHandle(ref, () => ({
     resetView() {
@@ -317,14 +413,15 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       if (!s.camera || !s.controls) return;
       const cam = s.camera;
       const from = cam.position.clone();
-      const to = new THREE.Vector3(0, 0, s.dist);
+      const to = TARGET.clone().add(new THREE.Vector3(0, 0, s.dist));
+      const calmo = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const t0 = performance.now();
       s.animating = true;
       const step = () => {
-        const k = Math.min(1, (performance.now() - t0) / 520);
+        const k = calmo ? 1 : Math.min(1, (performance.now() - t0) / 520);
         const e = 1 - Math.pow(1 - k, 3);
         cam.position.lerpVectors(from, to, e);
-        cam.lookAt(0, 0, 0);
+        cam.lookAt(TARGET);
         s.invalidate();
         if (k < 1) requestAnimationFrame(step);
         else s.animating = false;
@@ -333,9 +430,9 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
     },
     async snapshot(which) {
       const s = st.current;
-      const { renderer, scene, camera } = s;
-      if (!renderer || !scene || !camera || !s.base || !s.simL) return null;
-      const prev = { pos: camera.position.clone(), aspect: camera.aspect, mode: s.mode };
+      const { renderer, scene, camera, shared } = s;
+      if (!renderer || !scene || !camera || !s.base || !s.simL || !shared) return null;
+      const prev = { pos: camera.position.clone(), aspect: camera.aspect };
       const size = new THREE.Vector2();
       renderer.getSize(size);
       const W = 720,
@@ -347,14 +444,10 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       camera.position.set(0, 0, Math.max(1.3 / t, 1.0 / (t * camera.aspect)));
       camera.lookAt(0, 0, 0);
       camera.updateProjectionMatrix();
-      for (const l of [s.base, s.simL]) {
-        l.mat.color.setScalar(1);
-        l.wire.visible = false;
-        l.dots.visible = false;
-      }
+      // a imagem salva mostra só o rosto da foto (sem a cabeça aproximada)
+      styleLayer(s.base, shared, "foto", which === "antes", false);
+      styleLayer(s.simL, shared, "foto", which === "depois", false);
       scene.background = new THREE.Color("#2b1631");
-      s.base.mesh.visible = which === "antes";
-      s.simL.mesh.visible = which === "depois";
       renderer.setScissorTest(false);
       renderer.render(scene, camera);
       const data = renderer.domElement.toDataURL("image/jpeg", 0.9);
@@ -363,24 +456,19 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       renderer.setSize(size.x, size.y, false);
       camera.aspect = prev.aspect;
       camera.position.copy(prev.pos);
-      camera.lookAt(0, 0, 0);
+      camera.lookAt(TARGET);
       camera.updateProjectionMatrix();
-      s.mode = prev.mode;
-      const dim = prev.mode === "foto" ? 1 : prev.mode === "malha" ? 0.42 : 0.28;
-      s.base.mat.color.setScalar(dim);
-      s.simL.mat.color.setScalar(dim);
       s.invalidate();
       const res = await fetch(data);
       return res.blob();
     },
   }));
 
-  // ---------- divisor arrastável ----------
+  // ---------- divisória arrastável (mouse, toque e teclado) ----------
   const dragging = useRef(false);
-  const onPointer = (e: React.PointerEvent) => {
-    if (!dragging.current) return;
+  const moveTo = (clientX: number) => {
     const r = wrapRef.current!.getBoundingClientRect();
-    setSplit(Math.min(0.95, Math.max(0.05, (e.clientX - r.left) / r.width)));
+    setSplit(Math.min(0.95, Math.max(0.05, (clientX - r.left) / r.width)));
   };
 
   return (
@@ -393,42 +481,47 @@ export const FaceStage = forwardRef<FaceStageHandle, Props>(function FaceStage(
       {!loaded && (
         <div className="absolute inset-0 grid place-items-center text-sm text-rose/80">Montando o rosto 3D…</div>
       )}
-      {compare && (
+      {view === "dividir" && (
         <div
           className="absolute inset-y-0 z-10 w-12 -translate-x-1/2 cursor-ew-resize touch-none"
           style={{ left: `${split * 100}%` }}
           onPointerDown={(e) => {
             dragging.current = true;
-            (e.target as HTMLElement).setPointerCapture(e.pointerId);
+            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
             e.stopPropagation();
+            moveTo(e.clientX);
           }}
-          onPointerMove={onPointer}
+          onPointerMove={(e) => dragging.current && moveTo(e.clientX)}
           onPointerUp={() => (dragging.current = false)}
+          onPointerCancel={() => (dragging.current = false)}
           role="slider"
-          aria-label="Divisor antes e simulação"
+          aria-label="Divisória entre antes e simulação"
           aria-valuemin={5}
           aria-valuemax={95}
           aria-valuenow={Math.round(split * 100)}
+          aria-valuetext={`${Math.round(split * 100)}% antes`}
           tabIndex={0}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") setSplit((v) => Math.max(0.05, v - 0.05));
             if (e.key === "ArrowRight") setSplit((v) => Math.min(0.95, v + 0.05));
+            if (e.key === "Home") setSplit(0.05);
+            if (e.key === "End") setSplit(0.95);
           }}
         >
-          <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-gradient-to-b from-transparent via-rose to-transparent" />
-          <div className="absolute left-1/2 top-1/2 grid h-10 w-10 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-rose text-ameixa shadow-lg">
+          <div className="absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 bg-white/85 shadow-[0_0_8px_rgb(0_0_0/0.35)]" />
+          <div className="absolute left-1/2 top-1/2 grid h-11 w-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-ameixa shadow-lg">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
               <path d="m9 6-6 6 6 6M15 6l6 6-6 6" />
             </svg>
           </div>
         </div>
       )}
-      {compare && (
+      {view === "dividir" && (
         <>
-          <span className="pointer-events-none absolute left-3 top-[max(calc(env(safe-area-inset-top)+64px),76px)] rounded-full bg-black/35 px-3 py-1 text-xs font-medium text-white backdrop-blur">
+          <span className="pointer-events-none absolute bottom-[76px] left-3 rounded-full bg-black/40 px-3 py-1 text-xs font-medium text-white backdrop-blur">
             Antes
           </span>
-          <span className="pointer-events-none absolute right-3 top-[max(calc(env(safe-area-inset-top)+64px),76px)] rounded-full bg-rose px-3 py-1 text-xs font-semibold text-ameixa">
+          <span className="pointer-events-none absolute bottom-[76px] right-3 rounded-full bg-rose px-3 py-1 text-xs font-semibold text-ameixa">
             Simulação
           </span>
         </>
